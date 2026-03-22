@@ -1,0 +1,105 @@
+<section id="settingsPage" class="page hidden">
+  <div class="main-grid single">
+    <article class="card panel">
+      <h3>Settings</h3>
+      <div class="radio-toggle" id="settingsToggle">
+        <label><input type="radio" name="settingsTab" value="profile" checked /> Profile</label>
+        <label><input type="radio" name="settingsTab" value="tax" /> Tax</label>
+        <label><input type="radio" name="settingsTab" value="password" /> Password</label>
+      </div>
+
+      <div id="settingsProfile" class="settings-panel visible">
+        <form id="profileForm" class="stack compact">
+          <div class="grid two">
+            <label>
+              Business Name
+              <input id="profileName" class="gray" type="text" readonly/>
+            </label>
+            <label>
+              Business Email
+              <input id="profileEmail" type="email" required />
+            </label>
+            <label>
+              GSTIN/UIN
+              <input id="profileGstin" class="gray" type="text" readonly />
+            </label>
+            <label>
+              Contact Number
+              <input id="profilePhone" type="text" />
+            </label>
+            <label>
+              State Name
+              <select id="profileState"></select>
+            </label>
+            <label>
+              State Code
+              <input id="profileStateCode" type="text" />
+            </label>
+          </div>
+          <label>
+            Business Address
+            <textarea id="profileAddress" rows="3"></textarea>
+          </label>
+          <div class="grid two">
+            <label>
+              Bank Name
+              <input id="profileBankName" type="text" />
+            </label>
+            <label>
+              Bank A/c No
+              <input id="profileAccountNo" type="text" />
+            </label>
+            <label>
+              Branch Name
+              <input id="profileBranchName" type="text" />
+            </label>
+            <label>
+              IFSC Code
+              <input id="profileIfsc" type="text" />
+            </label>
+          </div>
+          <label>
+            Declaration
+            <textarea id="profileDeclaration" rows="3"></textarea>
+          </label>
+          <label>
+            Authorized Signatory Name
+            <input id="profileSignatory" type="text" />
+          </label>
+          <button class="btn primary" type="submit">Save Profile</button>
+          <p id="profileMessage" class="message"></p>
+        </form>
+      </div>
+
+      <div id="settingsTax" class="settings-panel hidden">
+        <form id="taxForm" class="stack compact">
+          <label>
+            Invoice Prefix
+            <input id="invoicePrefix" type="text" maxlength="20" placeholder="GST" />
+          </label>
+          <label>
+            Default Tax % (used in new line items)
+            <input id="defaultTaxRate" type="number" min="0" max="50" step="0.01" required />
+          </label>
+          <button class="btn primary" type="submit">Save Tax</button>
+          <p id="taxMessage" class="message"></p>
+        </form>
+      </div>
+
+      <div id="settingsPassword" class="settings-panel hidden">
+        <form id="passwordForm" class="stack compact">
+          <label>
+            New Password
+            <input id="newPassword" type="password" minlength="6" required />
+          </label>
+          <label>
+            Confirm Password
+            <input id="confirmPassword" type="password" minlength="6" required />
+          </label>
+          <button class="btn primary" type="submit">Change Password</button>
+          <p id="passwordMessage" class="message"></p>
+        </form>
+      </div>
+    </article>
+  </div>
+</section>

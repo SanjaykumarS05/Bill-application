@@ -1,0 +1,54 @@
+{
+  "name": "bill-application",
+  "version": "1.0.0",
+  "description": "Billing Software",
+  "main": "main.js",
+  "scripts": {
+    "start": "node start-electron.js",
+    "make": "npm run dist",
+    "dist": "set ELECTRON_RUN_AS_NODE=&& electron-builder --win --x64",
+    "dist:dir": "set ELECTRON_RUN_AS_NODE=&& electron-builder --win --x64 --dir"
+  },
+  "devDependencies": {
+    "electron": "^28.0.0",
+    "electron-builder": "^24.13.3"
+  },
+  "dependencies": {
+    "sqlite3": "^5.1.7"
+  },
+  "build": {
+    "appId": "com.local.billingapp",
+    "productName": "GST Billing Application",
+    "npmRebuild": false,
+    "buildDependenciesFromSource": false,
+    "files": [
+      "main.js",
+      "preload.js",
+      "renderer.js",
+      "index.html",
+      "styles.css",
+      "pages/**/*",
+      "package.json",
+      "node_modules/**/*"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}

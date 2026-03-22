@@ -1,0 +1,48 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GST Billing Application</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="app-wrap">
+      <section id="loginScreen" class="card login-card visible">
+        <h1>GST Billing</h1>
+        <p class="muted">Local desktop invoice software with SQLite</p>
+
+        <form id="loginForm" class="stack">
+          <label>
+            Username
+            <input id="username" type="text" placeholder="admin"  value ="admin" required />
+          </label>
+          <label>
+            Password
+            <input id="password" type="password" placeholder="admin123" value="admin123" required />
+          </label>
+          <button class="btn primary" type="submit">Login</button>
+        </form>
+
+        <p class="hint">Default: <strong>admin / admin123</strong></p>
+        <p id="loginMessage" class="message"></p>
+      </section>
+
+      <section id="appScreen" class="hidden">
+        <nav class="card page-tabs">
+          <button type="button" class="tab-btn active" data-page="dashboardPage">Dashboard</button>
+          <button type="button" class="tab-btn" data-page="billingPage">Billing</button>
+          <button type="button" class="tab-btn" data-page="invoicesPage">Invoices</button>
+          <button type="button" class="tab-btn" data-page="customersPage">Customers</button>
+          <button type="button" class="tab-btn" data-page="productsPage">Products</button>
+          <button type="button" class="tab-btn" data-page="productSalesPage">Product Sales</button>
+          <button type="button" class="tab-btn" data-page="settingsPage">Settings</button>
+          <button id="logoutBtn" class="btn logout-btn" type="button">Logout</button>
+        </nav>
+        <div id="pagesHost"></div>
+      </section>
+    </main>
+
+    <script src="renderer.js"></script>
+  </body>
+</html>
