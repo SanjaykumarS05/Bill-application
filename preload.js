@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld('billingApi', {
   getSettings: () => ipcRenderer.invoke('settings:get'),
   updateProfile: (payload) => ipcRenderer.invoke('settings:update-profile', payload),
   updateTax: (payload) => ipcRenderer.invoke('settings:update-tax', payload),
+  createBackup: () => ipcRenderer.invoke('settings:create-backup'),
 
   createBill: (payload) => ipcRenderer.invoke('bill:create', payload),
   listBills: () => ipcRenderer.invoke('bill:list'),

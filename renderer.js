@@ -4,7 +4,7 @@
     return true;
   }
 
-  const pageFiles = ['dashboard.html', 'billing.html', 'invoices.html', 'customers.html', 'products.html', 'product_sales.html', 'settings.html'];
+const pageFiles = ['dashboard.html', 'billing.html', 'invoices.html', 'customers.html', 'products.html', 'product_sales.html', 'settings.html'];
   const fragments = [];
 
   for (const fileName of pageFiles) {
@@ -97,6 +97,7 @@ const customerCancelEditBtnEl = document.getElementById('customerCancelEditBtn')
 const productForm = document.getElementById('productForm');
 const prodName = document.getElementById('prodName');
 const prodHsn = document.getElementById('prodHsn');
+const prodUnit = document.getElementById('prodUnit');
 const prodRate = document.getElementById('prodRate');
 const productMessage = document.getElementById('productMessage');
 const productsTableBody = document.getElementById('productsTableBody');
@@ -140,19 +141,91 @@ const profileMessage = document.getElementById('profileMessage');
 const taxForm = document.getElementById('taxForm');
 const defaultTaxRateEl = document.getElementById('defaultTaxRate');
 const invoicePrefixEl = document.getElementById('invoicePrefix');
+const invoiceStartValueEl = document.getElementById('invoiceStartValue');
 const taxMessage = document.getElementById('taxMessage');
+let compositionValidDaysEl = document.getElementById('compositionValidDays');
 
 const passwordForm = document.getElementById('passwordForm');
 const newPassword = document.getElementById('newPassword');
 const confirmPassword = document.getElementById('confirmPassword');
 const passwordMessage = document.getElementById('passwordMessage');
 
+function ensureCompositionSettingsField() {
+  if (!taxForm || compositionValidDaysEl) {
+    return;
+  }
+  const saveButton = taxForm.querySelector('button[type="submit"]');
+  const label = document.createElement('label');
+  label.innerHTML = `
+    Composition Valid Range (Days)
+    <input id="compositionValidDays" type="number" min="1" max="3650" step="1" required />
+  `;
+  taxForm.insertBefore(label, saveButton || null);
+  compositionValidDaysEl = document.getElementById('compositionValidDays');
+}
+
+function ensureCompositionSupplyType() {
+  if (!taxModeEl) {
+    return;
+  }
+  const hasComposition = Array.from(taxModeEl.options).some((option) => option.value === 'composition');
+  if (hasComposition) {
+    return;
+  }
+  const compositionOption = document.createElement('option');
+  compositionOption.value = 'composition';
+  compositionOption.textContent = 'Composition';
+  const noTaxOption = Array.from(taxModeEl.options).find((option) => option.value === 'none');
+  taxModeEl.insertBefore(compositionOption, noTaxOption || null);
+}
+
+ensureCompositionSettingsField();
+ensureCompositionSupplyType();
+
+function ensureBackupSettingsPanel() {
+  const settingsToggle = document.getElementById('settingsToggle');
+  const settingsCard = document.getElementById('settingsPage')?.querySelector('.card.panel');
+  if (!settingsToggle || !settingsCard) {
+    return;
+  }
+
+  if (!settingsToggle.querySelector('input[name="settingsTab"][value="backup"]')) {
+    const backupTabLabel = document.createElement('label');
+    backupTabLabel.innerHTML = '<input type="radio" name="settingsTab" value="backup" /> Backup';
+    const passwordTabLabel = settingsToggle.querySelector('input[name="settingsTab"][value="password"]')?.closest('label');
+    settingsToggle.insertBefore(backupTabLabel, passwordTabLabel || null);
+  }
+
+  if (!document.getElementById('settingsBackup')) {
+    const panel = document.createElement('div');
+    panel.id = 'settingsBackup';
+    panel.className = 'settings-panel hidden';
+    panel.innerHTML = `
+      <div class="stack compact">
+        <p>Backup Location: <strong>C:\\GST Application\\Backups</strong></p>
+        <p>Last Backup Date & Time: <span id="backupLastAt">No backup yet</span></p>
+        <button id="createBackupBtn" class="btn primary" type="button">Create Backup</button>
+        <p id="backupMessage" class="message"></p>
+      </div>
+    `;
+    const passwordPanel = document.getElementById('settingsPassword');
+    settingsCard.insertBefore(panel, passwordPanel || null);
+  }
+}
+
+ensureBackupSettingsPanel();
+ensureInvoiceSupplyTypeColumn();
+
 const settingsRadio = document.querySelectorAll('input[name="settingsTab"]');
 const settingsPanels = {
   profile: document.getElementById('settingsProfile'),
   tax: document.getElementById('settingsTax'),
+  backup: document.getElementById('settingsBackup'),
   password: document.getElementById('settingsPassword')
 };
+const createBackupBtn = document.getElementById('createBackupBtn');
+const backupLastAtEl = document.getElementById('backupLastAt');
+const backupMessageEl = document.getElementById('backupMessage');
 
 let currentUser = null;
 let products = [];
@@ -160,6 +233,8 @@ let customers = [];
 let billsCache = [];
 let productSalesCache = [];
 let defaultTaxRate = 12;
+let invoiceStartValue = 1;
+let compositionValidDays = 30;
 let editingCustomerId = null;
 let editingProductId = null;
 const PAGE_SIZE = 15;
@@ -239,6 +314,25 @@ function setMessage(el, text, type = '') {
   el.className = `message ${type}`.trim();
 }
 
+function formatBackupDateTime(value) {
+  const text = String(value || '').trim();
+  if (!text) {
+    return 'No backup yet';
+  }
+  const date = new Date(text);
+  if (Number.isNaN(date.getTime())) {
+    return text;
+  }
+  return date.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit'
+  });
+}
+
 function getPaginationMeta(totalItems, key) {
   const totalPages = Math.max(1, Math.ceil(totalItems / PAGE_SIZE));
   const currentPage = Math.min(Math.max(Number(paginationState[key] || 1), 1), totalPages);
@@ -293,6 +387,38 @@ function isDateInRange(dateValue, fromValue, toValue) {
     return false;
   }
   return true;
+}
+
+function getSupplyTypeLabel(taxMode) {
+  if (taxMode === 'intra') {
+    return 'Intra-state (CGST + SGST)';
+  }
+  if (taxMode === 'inter') {
+    return 'Inter-state (IGST)';
+  }
+  if (taxMode === 'composition') {
+    return 'Composition';
+  }
+  return 'No Tax';
+}
+
+function ensureInvoiceSupplyTypeColumn() {
+  const invoiceTableHeadRow = document.querySelector('#invoicesPage table thead tr');
+  if (!invoiceTableHeadRow) {
+    return;
+  }
+  const exists = Array.from(invoiceTableHeadRow.querySelectorAll('th')).some(
+    (th) => th.textContent.trim().toLowerCase() === 'supply type'
+  );
+  if (exists) {
+    return;
+  }
+  const dateHeader = Array.from(invoiceTableHeadRow.querySelectorAll('th')).find(
+    (th) => th.textContent.trim().toLowerCase() === 'date'
+  );
+  const th = document.createElement('th');
+  th.textContent = 'Supply Type';
+  invoiceTableHeadRow.insertBefore(th, dateHeader || null);
 }
 
 function getFilteredBillsForSection(sectionKey, bills = billsCache) {
@@ -498,9 +624,46 @@ function escapeAttr(value) {
   return String(value ?? '').replace(/"/g, '&quot;');
 }
 
+function getTaxLabel(taxRate = defaultTaxRate) {
+  const normalizedRate = Number(taxRate || 0);
+  if (normalizedRate <= 0) {
+    return '0%';
+  }
+  return `${normalizedRate}%`;
+}
+
+function parseTaxRateInput(rawValue) {
+  const cleaned = String(rawValue ?? '').replace('%', '').trim();
+  const parsed = Number(cleaned);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return 0;
+  }
+  return parsed;
+}
+
+function syncItemTaxFields(forceRate = null) {
+  itemsList.querySelectorAll('.item-tax').forEach((input) => {
+    const existingRate = parseTaxRateInput(input.value);
+    const currentRate = forceRate === null ? existingRate : Number(forceRate || 0);
+    input.value = getTaxLabel(currentRate);
+  });
+}
+
+function handleTaxModeChange() {
+  if (taxModeEl.value === 'none' || taxModeEl.value === 'composition') {
+    syncItemTaxFields(0);
+    updateTotals();
+    return;
+  }
+
+  syncItemTaxFields();
+  updateTotals();
+}
+
 function createItemRow(initial = {}) {
   const row = document.createElement('div');
   row.className = 'item-row';
+  const initialTaxRate = Number((initial.taxRate ?? ((taxModeEl.value === 'none' || taxModeEl.value === 'composition') ? 0 : defaultTaxRate)) || 0);
 
   const productOptions = ['<option value="">Select product</option>']
     .concat(
@@ -530,8 +693,8 @@ function createItemRow(initial = {}) {
       <input class="item-rate" type="number" min="0" step="0.01" value="${initial.rate || 0}" required />
     </label>
     <label>
-      Tax %
-    <input class="item-tax" type="number" min="0" step="0.01" value="${initial.taxRate || defaultTaxRate}" required />
+      Tax
+      <input class="item-tax" type="text" value="${escapeAttr(getTaxLabel(initialTaxRate))}" />
     </label>
     <div class="item-actions">
       <button class="item-add" type="button" title="Add Item">+</button>
@@ -557,6 +720,11 @@ function createItemRow(initial = {}) {
     element.addEventListener('input', updateTotals);
     element.addEventListener('change', updateTotals);
   });
+  const taxInput = row.querySelector('.item-tax');
+  taxInput.addEventListener('blur', () => {
+    taxInput.value = getTaxLabel(parseTaxRateInput(taxInput.value));
+    updateTotals();
+  });
 
   row.querySelector('.item-remove').addEventListener('click', () => {
     row.remove();
@@ -579,24 +747,34 @@ function addItemRow(initial = {}) {
 }
 
 function collectItems() {
-  return Array.from(itemsList.querySelectorAll('.item-row')).map((row) => ({
-    description: row.querySelector('.item-description').value.trim(),
-    hsnSac: row.querySelector('.item-hsn').value.trim(),
-    quantity: Number(row.querySelector('.item-qty').value || 0),
-    rate: Number(row.querySelector('.item-rate').value || 0),
-    taxRate: Number(row.querySelector('.item-tax').value || 0)
-  }));
+  return Array.from(itemsList.querySelectorAll('.item-row')).map((row) => {
+    const selectedProductId = Number(row.querySelector('.item-product').value || 0);
+    const selectedProduct = products.find((product) => product.id === selectedProductId);
+
+    return {
+      description: row.querySelector('.item-description').value.trim(),
+      hsnSac: row.querySelector('.item-hsn').value.trim(),
+      quantity: Number(row.querySelector('.item-qty').value || 0),
+      rate: Number(row.querySelector('.item-rate').value || 0),
+      unit: selectedProduct?.unit || 'Kgs',
+      taxRate: parseTaxRateInput(row.querySelector('.item-tax').value)
+    };
+  });
 }
 
 function updateTotals() {
   const items = collectItems();
   const subtotal = items.reduce((sum, item) => sum + item.quantity * item.rate, 0);
-  const totalTax = items.reduce((sum, item) => sum + (item.quantity * item.rate * item.taxRate) / 100, 0);
+  const isNoTaxMode = taxModeEl.value === 'none' || taxModeEl.value === 'composition';
+  const totalTax = isNoTaxMode
+    ? 0
+    : items.reduce((sum, item) => sum + (item.quantity * item.rate * item.taxRate) / 100, 0);
 
   const isIntra = taxModeEl.value === 'intra';
+  const isInter = taxModeEl.value === 'inter';
   const cgst = isIntra ? totalTax / 2 : 0;
   const sgst = isIntra ? totalTax / 2 : 0;
-  const igst = isIntra ? 0 : totalTax;
+  const igst = isInter ? totalTax : 0;
   const total = subtotal + totalTax;
 
   subtotalVal.textContent = subtotal.toFixed(2);
@@ -623,6 +801,7 @@ function resetBillingForm() {
   billForm.reset();
   billDateEl.value = new Date().toISOString().slice(0, 10);
   taxModeEl.value = 'intra';
+  handleTaxModeChange();
   customerGstinEl.value = '';
   customerAddressEl.value = '';
   customerStateEl.value = '';
@@ -696,14 +875,14 @@ function renderCustomersTable() {
 function renderProductsTable() {
   const filteredProducts = products.filter((product) =>
     matchesQuery(
-      [product.productName, product.hsnSac, Number(product.rate).toFixed(2)],
+      [product.productName, product.hsnSac, product.unit, Number(product.rate).toFixed(2)],
       searchState.products
     )
   );
   const { rows } = paginateItems(filteredProducts, 'products');
   productsTableBody.innerHTML = '';
   if (rows.length === 0) {
-    productsTableBody.innerHTML = `<tr><td colspan="4" class="muted">${
+    productsTableBody.innerHTML = `<tr><td colspan="5" class="muted">${
       filteredProducts.length === 0 && products.length > 0 ? 'No matching products.' : 'No products added.'
     }</td></tr>`;
     renderPagination(productPaginationEl, 'products', filteredProducts.length);
@@ -715,6 +894,7 @@ function renderProductsTable() {
     row.innerHTML = `
       <td>${product.productName}</td>
       <td>${product.hsnSac || '-'}</td>
+      <td>${product.unit || 'Kgs'}</td>
       <td>${Number(product.rate).toFixed(2)}</td>
       <td><button type="button" class="inline-btn" data-edit-product-id="${product.id}">Edit</button></td>
     `;
@@ -766,7 +946,7 @@ function renderBillsTable(bills = billsCache) {
   billsTableBody.innerHTML = '';
 
   if (rows.length === 0) {
-    billsTableBody.innerHTML = `<tr><td colspan="5" class="muted">${
+    billsTableBody.innerHTML = `<tr><td colspan="6" class="muted">${
       filteredBills.length === 0 && bills.length > 0 ? 'No matching invoices.' : 'No invoices saved.'
     }</td></tr>`;
     renderPagination(invoicePaginationEl, 'invoices', filteredBills.length);
@@ -778,6 +958,7 @@ function renderBillsTable(bills = billsCache) {
     row.innerHTML = `
       <td><button type="button" class="invoice-link-btn" data-open-invoice-id="${bill.id}">${bill.invoiceNo}</button></td>
       <td>${bill.customerName}</td>
+      <td>${getSupplyTypeLabel(bill.taxMode)}</td>
       <td>${bill.billDate}</td>
       <td>${Number(bill.total).toFixed(2)}</td>
       <td><button type="button" class="inline-btn" data-open-invoice-id="${bill.id}">Preview</button></td>
@@ -922,10 +1103,22 @@ async function loadSettings() {
   profileDeclaration.value = result.settings.profileDeclaration || '';
   profileSignatory.value = result.settings.profileSignatory || '';
   defaultTaxRate = Number(result.settings.defaultTaxRate || 12);
+  invoiceStartValue = Number(result.settings.invoiceStartValue || 1);
+  compositionValidDays = Number(result.settings.compositionValidDays || 30);
   defaultTaxRateEl.value = defaultTaxRate;
+  if (invoiceStartValueEl) {
+    invoiceStartValueEl.value = invoiceStartValue;
+  }
+  if (compositionValidDaysEl) {
+    compositionValidDaysEl.value = String(compositionValidDays);
+  }
   if (invoicePrefixEl) {
     invoicePrefixEl.value = result.settings.invoicePrefix || 'GST';
   }
+  if (backupLastAtEl) {
+    backupLastAtEl.textContent = formatBackupDateTime(result.settings.backupLastAt || '');
+  }
+  syncItemTaxFields();
 }
 
 async function bootstrapAppData() {
@@ -1129,10 +1322,38 @@ pageButtons.forEach((button) => {
 settingsRadio.forEach((radio) => {
   radio.addEventListener('change', () => {
     Object.keys(settingsPanels).forEach((key) => {
+      if (!settingsPanels[key]) {
+        return;
+      }
       settingsPanels[key].classList.toggle('visible', key === radio.value);
       settingsPanels[key].classList.toggle('hidden', key !== radio.value);
     });
   });
+});
+
+createBackupBtn?.addEventListener('click', async () => {
+  createBackupBtn.disabled = true;
+  const originalText = createBackupBtn.textContent;
+  createBackupBtn.textContent = 'Creating...';
+  setMessage(backupMessageEl, '', '');
+
+  const result = await window.billingApi.createBackup();
+
+  createBackupBtn.disabled = false;
+  createBackupBtn.textContent = originalText || 'Create Backup';
+
+  if (!result.success) {
+    setMessage(backupMessageEl, result.message || 'Unable to create backup.', 'error');
+    return;
+  }
+
+  if (backupLastAtEl) {
+    backupLastAtEl.textContent = formatBackupDateTime(result.backupLastAt || '');
+  }
+  const successText = result.mailMessage
+    ? `Backup created: ${result.backupZipPath || result.backupPath}. ${result.mailMessage}`
+    : `Backup created: ${result.backupZipPath || result.backupPath}`;
+  setMessage(backupMessageEl, successText, result.mailSent === false ? 'error' : 'success');
 });
 
 loginForm.addEventListener('submit', async (event) => {
@@ -1170,7 +1391,7 @@ toggleDetailsBtn.addEventListener('click', () => {
   invoiceDetailsSection.classList.toggle('hidden', !isHidden);
   toggleDetailsBtn.textContent = isHidden ? '- Hide Details' : '+ Add Details';
 });
-taxModeEl.addEventListener('change', updateTotals);
+taxModeEl.addEventListener('change', handleTaxModeChange);
 
 billForm.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -1211,7 +1432,7 @@ billForm.addEventListener('submit', async (event) => {
     return;
   }
 
-  let postSaveMessage = `Invoice ${result.invoiceNo} saved to Downloads.`;
+  let postSaveMessage = `Invoice ${result.invoiceNo} saved to C:\\GST Application\\Invoices.`;
   let postSaveMessageType = 'success';
 
   if (submitAction === 'save-print' && result.bill?.id) {
@@ -1230,7 +1451,7 @@ billForm.addEventListener('submit', async (event) => {
         postSaveMessageType = 'error';
       } else {
         showToast('Printer opened successfully');
-        postSaveMessage = `Invoice ${result.invoiceNo} saved to Downloads and printer opened.`;
+        postSaveMessage = `Invoice ${result.invoiceNo} saved to C:\\GST Application\\Invoices and printer opened.`;
       }
     }
   } else {
@@ -1315,6 +1536,7 @@ productsTableBody?.addEventListener('click', (event) => {
   editingProductId = product.id;
   prodName.value = product.productName || '';
   prodHsn.value = product.hsnSac || '';
+  prodUnit.value = product.unit || 'Kgs';
   prodRate.value = Number(product.rate || 0).toFixed(2);
   if (productSubmitBtnEl) {
     productSubmitBtnEl.textContent = 'Update Product';
@@ -1367,6 +1589,7 @@ productForm.addEventListener('submit', async (event) => {
   const payload = {
     productName: prodName.value.trim(),
     hsnSac: prodHsn.value.trim(),
+    unit: prodUnit.value.trim() || 'Kgs',
     rate: Number(prodRate.value || 0)
   };
   const result = editingProductId
@@ -1416,7 +1639,9 @@ taxForm.addEventListener('submit', async (event) => {
 
   const result = await window.billingApi.updateTax({
     defaultTaxRate: Number(defaultTaxRateEl.value || 0),
-    invoicePrefix: invoicePrefixEl?.value || ''
+    invoicePrefix: invoicePrefixEl?.value || '',
+    invoiceStartValue: Number(invoiceStartValueEl?.value || 1),
+    compositionValidDays: Number(compositionValidDaysEl?.value || 30)
   });
 
   if (!result.success) {
@@ -1425,13 +1650,11 @@ taxForm.addEventListener('submit', async (event) => {
   }
 
   defaultTaxRate = Number(defaultTaxRateEl.value || 0);
-  setMessage(taxMessage, 'Default tax updated.', 'success');
+  invoiceStartValue = Number(invoiceStartValueEl?.value || 1);
+  compositionValidDays = Number(compositionValidDaysEl?.value || 30);
+  setMessage(taxMessage, 'Tax settings updated.', 'success');
 
-  itemsList.querySelectorAll('.item-tax').forEach((input) => {
-    if (!input.value || Number(input.value) === 0) {
-      input.value = defaultTaxRate;
-    }
-  });
+  syncItemTaxFields();
   updateTotals();
 });
 

@@ -27,6 +27,7 @@
       "renderer.js",
       "index.html",
       "styles.css",
+      "build/**/*",
       "pages/**/*",
       "package.json",
       "node_modules/**/*"
@@ -36,6 +37,7 @@
     },
     "win": {
       "signAndEditExecutable": false,
+      "icon": "build/billing.ico",
       "target": [
         {
           "target": "nsis",
@@ -48,7 +50,10 @@
     "nsis": {
       "oneClick": false,
       "perMachine": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "installerIcon": "build/billing.ico",
+      "uninstallerIcon": "build/billing.ico",
+      "installerHeaderIcon": "build/billing.ico"
     }
   }
 }

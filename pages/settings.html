@@ -78,7 +78,11 @@
             <input id="invoicePrefix" type="text" maxlength="20" placeholder="GST" />
           </label>
           <label>
-            Default Tax % (used in new line items)
+            Invoice Start Value
+            <input id="invoiceStartValue" type="number" min="1" step="1" required />
+          </label>
+          <label>
+            Default Tax %
             <input id="defaultTaxRate" type="number" min="0" max="50" step="0.01" required />
           </label>
           <button class="btn primary" type="submit">Save Tax</button>
@@ -103,3 +107,4 @@
     </article>
   </div>
 </section>
+

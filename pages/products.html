@@ -13,6 +13,10 @@
             <input id="prodHsn" type="text" />
           </label>
           <label>
+            Unit/Measurement
+            <input id="prodUnit" type="text" placeholder="Kgs" />
+          </label>
+          <label>
             Default Rate
             <input id="prodRate" type="number" min="0" step="0.01" required />
           </label>
@@ -28,7 +32,7 @@
     <article class="card panel">
       <h3>Product List</h3>
       <div class="search-row">
-        <input id="productSearchInput" type="text" placeholder="Search product, HSN/SAC or rate" />
+        <input id="productSearchInput" type="text" placeholder="Search product, HSN/SAC, unit or rate" />
       </div>
       <div class="table-wrap">
         <table>
@@ -36,6 +40,7 @@
             <tr>
               <th>Product</th>
               <th>HSN/SAC</th>
+              <th>Unit</th>
               <th>Rate</th>
               <th>Action</th>
             </tr>
@@ -47,3 +52,4 @@
     </article>
   </div>
 </section>
+

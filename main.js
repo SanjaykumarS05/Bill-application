@@ -1,12 +1,19 @@
 ﻿const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { execFile } = require('child_process');
 const { app, BrowserWindow, ipcMain, Menu } = require('electron');
 const sqlite3 = require('sqlite3').verbose();
 
 const PASSWORD_SALT = 'gst-local-app-v2';
 const LEGACY_PASSWORD_SALTS = ['gst-local-app-v1'];
+const BACKUP_SMTP_APP_PASSWORD = process.env.GST_BACKUP_SMTP_APP_PASSWORD || 'wdsa xaaq obqx vqma';
 let db;
+let dbFilePath = '';
+
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.local.billingapp');
+}
 
 // Force Electron runtime data into a writable temp location to avoid
 // profile/IPC permission failures on restricted Windows environments.
@@ -106,6 +113,60 @@ function today() {
   return new Date().toISOString().slice(0, 10);
 }
 
+function getGstRootPath() {
+  return path.join('C:\\', 'GST Application');
+}
+
+function ensureGstDirectories() {
+  const rootPath = getGstRootPath();
+  const invoicesPath = path.join(rootPath, 'Invoices');
+  const reportsPath = path.join(rootPath, 'Reports');
+  const backupsPath = path.join(rootPath, 'Backups');
+  fs.mkdirSync(invoicesPath, { recursive: true });
+  fs.mkdirSync(reportsPath, { recursive: true });
+  fs.mkdirSync(backupsPath, { recursive: true });
+  return { rootPath, invoicesPath, reportsPath, backupsPath };
+}
+
+function ensureUniqueFilePath(folderPath, baseName, extension) {
+  let filePath = path.join(folderPath, `${baseName}.${extension}`);
+  let copyIndex = 1;
+  while (fs.existsSync(filePath)) {
+    filePath = path.join(folderPath, `${baseName} (${copyIndex}).${extension}`);
+    copyIndex += 1;
+  }
+  return filePath;
+}
+
+function getAppIconPath() {
+  const devPath = path.join(__dirname, 'build', 'billing.ico');
+  if (fs.existsSync(devPath)) {
+    return devPath;
+  }
+  const packagedPath = path.join(process.resourcesPath || '', 'build', 'billing.ico');
+  if (fs.existsSync(packagedPath)) {
+    return packagedPath;
+  }
+  return undefined;
+}
+
+function runPowerShell(script) {
+  return new Promise((resolve, reject) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script],
+      { windowsHide: true },
+      (error, stdout, stderr) => {
+        if (error) {
+          reject(new Error(stderr || error.message));
+          return;
+        }
+        resolve(stdout);
+      }
+    );
+  });
+}
+
 function escapeHtml(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -176,8 +237,8 @@ function amountToWords(amount) {
 }
 
 async function initializeDatabase() {
-  const dbPath = path.join(app.getPath('userData'), 'gst_billing.sqlite3');
-  db = new sqlite3.Database(dbPath);
+  dbFilePath = path.join(app.getPath('userData'), 'gst_billing.sqlite3');
+  db = new sqlite3.Database(dbFilePath);
 
   await run('PRAGMA foreign_keys = ON');
 
@@ -210,6 +271,7 @@ async function initializeDatabase() {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       product_name TEXT NOT NULL,
       hsn_sac TEXT DEFAULT '',
+      unit TEXT DEFAULT 'Kgs',
       rate REAL NOT NULL DEFAULT 0,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )
@@ -262,6 +324,7 @@ async function initializeDatabase() {
       bill_id INTEGER NOT NULL,
       description TEXT NOT NULL,
       hsn_sac TEXT,
+      unit TEXT DEFAULT 'Kgs',
       quantity REAL NOT NULL,
       rate REAL NOT NULL,
       tax_rate REAL NOT NULL,
@@ -289,6 +352,8 @@ async function initializeDatabase() {
   await ensureColumn('bills', 'dispatched_through', "dispatched_through TEXT DEFAULT ''");
   await ensureColumn('bills', 'destination', "destination TEXT DEFAULT ''");
   await ensureColumn('bills', 'terms_of_delivery', "terms_of_delivery TEXT DEFAULT ''");
+  await ensureColumn('products', 'unit', "unit TEXT DEFAULT 'Kgs'");
+  await ensureColumn('bill_items', 'unit', "unit TEXT DEFAULT 'Kgs'");
 
   const adminUser = await get('SELECT id FROM users WHERE username = ?', ['admin']);
   if (!adminUser) {
@@ -298,9 +363,9 @@ async function initializeDatabase() {
     );
   }
 
-  await ensureSetting('profile_name', 'My GST Company');
+  await ensureSetting('profile_name', 'MARGAZHI TEX');
   await ensureSetting('profile_email', 'company@example.com');
-  await ensureSetting('profile_gstin', '');
+  await ensureSetting('profile_gstin', '33DTEPR0721R1ZC');
   await ensureSetting('profile_phone', '');
   await ensureSetting('profile_state', '');
   await ensureSetting('profile_state_code', '');
@@ -316,6 +381,17 @@ async function initializeDatabase() {
   await ensureSetting('profile_signatory', 'Authorised Signatory');
   await ensureSetting('default_tax_rate', '12');
   await ensureSetting('invoice_prefix', 'GST');
+  await ensureSetting('invoice_start_value', '1');
+  await ensureSetting('composition_valid_days', '30');
+  await ensureSetting('backup_last_at', '');
+  await ensureSetting('backup_smtp_app_password', '');
+
+  await run(
+    "UPDATE app_settings SET setting_value = 'MARGAZHI TEX' WHERE setting_key = 'profile_name' AND (setting_value IS NULL OR TRIM(setting_value) = '' OR setting_value = 'My GST Company')"
+  );
+  await run(
+    "UPDATE app_settings SET setting_value = '33DTEPR0721R1ZC' WHERE setting_key = 'profile_gstin' AND (setting_value IS NULL OR TRIM(setting_value) = '')"
+  );
 }
 
 function escapeCsv(value) {
@@ -333,14 +409,32 @@ async function getNextInvoiceNumber() {
     .toUpperCase();
   const cleanPrefix = configuredPrefix || 'GST';
   const prefix = cleanPrefix;
-  const row = await get(
-    'SELECT COUNT(*) AS count FROM bills WHERE invoice_no LIKE ?',
+  const configuredStartValue = Number(await getSetting('invoice_start_value', '1'));
+  const startValue = Number.isInteger(configuredStartValue) && configuredStartValue > 0
+    ? configuredStartValue
+    : 1;
+  const rows = await all(
+    'SELECT invoice_no AS invoiceNo FROM bills WHERE invoice_no LIKE ?',
     [`${prefix}-%`]
   );
-  const sequence = String((row?.count || 0) + 1).padStart(3, '0');
+  const maxExistingValue = rows.reduce((maxValue, row) => {
+    const invoiceNo = String(row?.invoiceNo || '');
+    if (!invoiceNo.startsWith(`${prefix}-`)) {
+      return maxValue;
+    }
+
+    const suffix = invoiceNo.slice(prefix.length + 1);
+    if (!/^\d+$/.test(suffix)) {
+      return maxValue;
+    }
+
+    const numericValue = Number(suffix);
+    return Number.isFinite(numericValue) ? Math.max(maxValue, numericValue) : maxValue;
+  }, 0);
+  const nextValue = Math.max(startValue, maxExistingValue + 1);
+  const sequence = String(nextValue).padStart(Math.max(3, String(nextValue).length), '0');
   return `${prefix}-${sequence}`;
 }
-
 async function fetchInvoiceData(billId) {
   const bill = await get(
     `
@@ -388,6 +482,7 @@ async function fetchInvoiceData(billId) {
       SELECT
         description,
         hsn_sac AS hsnSac,
+        unit,
         quantity,
         rate,
         tax_rate AS taxRate,
@@ -426,9 +521,9 @@ async function fetchInvoiceData(billId) {
     }
   }
 
-  const profileName = await getSetting('profile_name', 'My GST Company');
+  const profileName = await getSetting('profile_name', 'MARGAZHI TEX');
   const profileEmail = await getSetting('profile_email', 'company@example.com');
-  const profileGstin = await getSetting('profile_gstin', '');
+  const profileGstin = await getSetting('profile_gstin', '33DTEPR0721R1ZC');
   const profilePhone = await getSetting('profile_phone', '');
   const profileState = await getSetting('profile_state', '');
   const profileStateCode = await getSetting('profile_state_code', '');
@@ -442,6 +537,7 @@ async function fetchInvoiceData(billId) {
     'We declare that this invoice shows the actual price of the goods described and that all particulars are true and correct.'
   );
   const profileSignatory = await getSetting('profile_signatory', 'Authorised Signatory');
+  const compositionValidDays = Number(await getSetting('composition_valid_days', '30'));
 
   return {
     bill,
@@ -459,7 +555,9 @@ async function fetchInvoiceData(billId) {
       branchName: profileBranchName,
       ifsc: profileIfsc,
       declaration: profileDeclaration,
-      signatory: profileSignatory
+      signatory: profileSignatory,
+      compositionValidDays:
+        Number.isInteger(compositionValidDays) && compositionValidDays > 0 ? compositionValidDays : 30
     }
   };
 }
@@ -468,15 +566,202 @@ function renderInvoiceHtml(data) {
   const { bill, items, profile } = data;
   const ITEMS_PER_PAGE = 7;
   const isIntra = bill.taxMode === 'intra';
+  const isInter = bill.taxMode === 'inter';
+  const isComposition = bill.taxMode === 'composition';
   const totalWeight = items.reduce((sum, item) => sum + Number(item.quantity || 0), 0);
+  const unitsInInvoice = Array.from(new Set(items.map((item) => String(item.unit || 'Kgs').trim() || 'Kgs')));
+  const totalUnitLabel = unitsInInvoice.length === 1 ? unitsInInvoice[0] : 'Mixed';
   const totalTaxAmount = Number((bill.cgst + bill.sgst + bill.igst).toFixed(2));
   const roundOff = Number((bill.total - (bill.subtotal + totalTaxAmount)).toFixed(2));
   const cgstRate = bill.subtotal > 0 ? ((bill.cgst * 100) / bill.subtotal).toFixed(2) : '0.00';
   const sgstRate = bill.subtotal > 0 ? ((bill.sgst * 100) / bill.subtotal).toFixed(2) : '0.00';
   const igstRate = bill.subtotal > 0 ? ((bill.igst * 100) / bill.subtotal).toFixed(2) : '0.00';
+  const compositionValidDays = Number(profile.compositionValidDays || 30);
+  const validDate = new Date(`${bill.billDate}T00:00:00`);
+  if (!Number.isNaN(validDate.getTime()) && compositionValidDays > 0) {
+    validDate.setDate(validDate.getDate() + compositionValidDays);
+  }
+  const compositionValidUpto =
+    !Number.isNaN(validDate.getTime()) && compositionValidDays > 0
+      ? validDate.toISOString().slice(0, 10)
+      : '';
 
   const sellerAddress = escapeHtml(profile.address || '').replace(/\n/g, '<br/>');
   const buyerAddress = escapeHtml(bill.customerAddress || '').replace(/\n/g, '<br/>');
+
+  if (isComposition) {
+    const formatDateForPrint = (dateText) => {
+      const value = String(dateText || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        return escapeHtml(value);
+      }
+      const [y, m, d] = value.split('-');
+      return `${d}-${m}-${y}`;
+    };
+
+    const itemRows = items
+      .map(
+        (item, index) => `
+          <tr>
+            <td class="c">${index + 1}</td>
+            <td>${escapeHtml(item.description || '')}</td>
+            <td class="r">${Number(item.quantity || 0).toFixed(3)}</td>
+            <td class="r">${Number(item.rate || 0).toFixed(2)}</td>
+            <td class="r">${Number(item.taxableValue || 0).toFixed(2)}</td>
+          </tr>
+        `
+      )
+      .join('');
+
+    return `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <meta charset="UTF-8" />
+        <style>
+          @page { size: A4; margin: 8mm; }
+          body { font-family: Arial, sans-serif; color: #111; margin: 0; font-size: 12px; }
+          .sheet { border: 1px solid #111; min-height: 270mm; padding: 10px 12px; box-sizing: border-box; }
+          .title { text-align: center; font-size: 18px; font-weight: 700; text-decoration: underline; letter-spacing: 0.2px; margin: 4px 0 10px; }
+          .top { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 8px; }
+          .section-head { font-size: 14px; font-weight: 700; text-decoration: underline; margin-bottom: 6px; }
+          .muted { font-size: 10px; }
+          .bill-meta { width: 100%; border-collapse: collapse; margin-top: 8px; }
+          .bill-meta th, .bill-meta td { border: 1px solid #111; padding: 4px 6px; text-align: center; font-size: 10px; }
+          .bill-meta th { background: #e6e6e6; }
+          .labels { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 8px 0 6px; }
+          .label-box { background: #e6e6e6; padding: 2px 6px; font-size: 10px; font-weight: 700; text-transform: uppercase; border: 1px solid #111; }
+          .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 8px; }
+          .info-box { min-height: 78px; padding: 6px 0; font-size: 10px; line-height: 1.45; }
+          .bank-table { width: 100%; border-collapse: collapse; }
+          .bank-table td { padding: 3px 0; font-size: 10px; }
+          .bank-key { font-weight: 700; width: 42%; }
+          table { width: 100%; border-collapse: collapse; }
+          .items th, .items td { border: 1px solid #111; padding: 3px 5px; font-size: 10px; }
+          .items th { background: #e6e6e6; }
+          .items th { text-transform: uppercase; }
+          .c { text-align: center; }
+          .r { text-align: right; }
+          .totals-wrap { display: grid; grid-template-columns: 1fr 290px; }
+          .thanks { border-left: 1px solid #111; border-right: 1px solid #111; border-bottom: 1px solid #111; padding: 12px 8px; text-align: center; font-style: italic; font-weight: 700; font-size: 11px; }
+          .sum-table { width: 100%; border-collapse: collapse; }
+          .sum-table td { border: 1px solid #111; padding: 3px 6px; font-size: 10px; font-weight: 700; }
+          .terms { margin-top: 16px; font-size: 11px; line-height: 1.45; }
+          .terms h4 { margin: 0 0 4px; font-size: 12px; text-decoration: underline; }
+          .sign { margin-top: 42px; text-align: right; font-size: 13px; font-weight: 700; }
+          .sign-gap { height: 42px; }
+        </style>
+      </head>
+      <body>
+        <div class="sheet">
+          <div class="title">BILL OF SUPPLY</div>
+
+          <div class="top">
+            <div>
+              <div class="section-head">${escapeHtml(profile.name || 'SHOP NAME')}</div>
+              <div><strong>GSTIN:</strong> ${escapeHtml(profile.gstin || '')}</div>
+              <div><strong>ADDRESS</strong></div>
+              <div>${sellerAddress || '-'}</div>
+              <div style="margin-top:12px;">Mobile : ${escapeHtml(profile.phone || '')}</div>
+              <div>E-mail : ${escapeHtml(profile.email || '')}</div>
+            </div>
+
+            <div>
+              <div class="section-head">COMPOSITION DEALER</div>
+              <div class="muted">No Collection of GST Tax</div>
+              <div class="muted">No Input Tax Credit Availed</div>
+
+              <table class="bill-meta">
+                <thead>
+                  <tr>
+                    <th>BILL NO #</th>
+                    <th>DATE</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>${escapeHtml(bill.invoiceNo || '')}</td>
+                    <td>${formatDateForPrint(bill.billDate || '')}</td>
+                  </tr>
+                  <tr>
+                    <td><strong>CUSTOMER ID</strong></td>
+                    <td><strong>VALID UNTIL</strong></td>
+                  </tr>
+                  <tr>
+                    <td>${escapeHtml(String(bill.id || bill.customerName || ''))}</td>
+                    <td>${formatDateForPrint(compositionValidUpto || '')}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="labels">
+            <div class="label-box">Customer Info</div>
+            <div class="label-box">Bank Details</div>
+          </div>
+
+          <div class="info-grid">
+            <div class="info-box">
+              <div><strong>Name:</strong> ${escapeHtml(bill.customerName || '')}</div>
+              <div><strong>Address:</strong> ${buyerAddress || '-'}</div>
+              <div><strong>Phone:</strong> ${escapeHtml(bill.customerPhone || '')}</div>
+              <div><strong>GSTIN:</strong> ${escapeHtml(bill.customerGstin || '')}</div>
+            </div>
+            <div class="info-box">
+              <table class="bank-table">
+                <tr><td class="bank-key">A/C NAME</td><td>${escapeHtml(profile.bankName || '-')}</td></tr>
+                <tr><td class="bank-key">A/C TYPE</td><td>${escapeHtml(profile.accountNo ? 'Current' : '-')}</td></tr>
+                <tr><td class="bank-key">A/C NUMBER</td><td>${escapeHtml(profile.accountNo || '-')}</td></tr>
+                <tr><td class="bank-key">IFSC CODE</td><td>${escapeHtml(profile.ifsc || '-')}</td></tr>
+                <tr><td class="bank-key">BANK</td><td>${escapeHtml(profile.bankName || '-')}</td></tr>
+                <tr><td class="bank-key">BRANCH</td><td>${escapeHtml(profile.branchName || '-')}</td></tr>
+              </table>
+            </div>
+          </div>
+
+          <table class="items">
+            <thead>
+              <tr>
+                <th style="width:60px;">S.No.</th>
+                <th>Product Description</th>
+                <th style="width:70px;">Qty</th>
+                <th style="width:110px;">Rate</th>
+                <th style="width:140px;">Amount - ₹</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${itemRows || '<tr><td class="c">1</td><td>&nbsp;</td><td></td><td></td><td></td></tr>'}
+            </tbody>
+          </table>
+
+          <div class="totals-wrap">
+            <div class="thanks">Thank you for your business!</div>
+            <table class="sum-table">
+              <tr><td>SUBTOTAL</td><td class="r">₹ ${Number(bill.subtotal || 0).toFixed(2)}</td></tr>
+              <tr><td>TRADE DISCOUNT</td><td class="r">₹ 0.00</td></tr>
+              <tr><td>TOTAL QUOTE</td><td class="r">₹ ${Number(bill.total || 0).toFixed(2)}</td></tr>
+            </table>
+          </div>
+
+          <div class="terms">
+            <h4>Terms & Conditions</h4>
+            <div>Payment Through Bank Only</div>
+            <div>Delivery Period Minimum ${Number(compositionValidDays || 0)} Working Days from the date of Advance and PO Copy</div>
+            <div>All our products warranty for a period of 1 Year</div>
+            <div>100% Billing will be done against project GSTIN of the client.</div>
+          </div>
+
+          <div class="sign">
+            <div>For, ${escapeHtml(profile.name || 'SHOP NAME')}</div>
+            <div class="sign-gap"></div>
+            <div>Proprietor</div>
+          </div>
+        </div>
+      </body>
+    </html>
+    `;
+  }
 
   const chunks = [];
   for (let index = 0; index < items.length; index += ITEMS_PER_PAGE) {
@@ -497,7 +782,7 @@ function renderInvoiceHtml(data) {
         <td class="c">${escapeHtml(item.hsnSac || '-')}</td>
         <td class="r">${Number(item.quantity).toFixed(3)}</td>
         <td class="r">${Number(item.rate).toFixed(2)}</td>
-        <td class="c">Kgs</td>
+        <td class="c">${escapeHtml(item.unit || 'Kgs')}</td>
         <td class="r">${Number(item.taxableValue).toFixed(2)}</td>
       </tr>
     `
@@ -523,23 +808,30 @@ function renderInvoiceHtml(data) {
       return `
       <div class="sheet ${pageIndex < chunks.length - 1 ? 'page-break' : ''}">
         <div class="title">${escapeHtml(profile.name || 'Tax Invoice')}</div>
-        <div class="subtitle">Tax Invoice</div>
+        <div class="subtitle">${isComposition ? 'Bill of Supply (Composition)' : 'Tax Invoice'}</div>
+        ${
+          isComposition
+            ? `<div class="composition-note">Composition taxable person, not eligible to collect tax on supplies. ${
+              compositionValidUpto ? `Valid upto: ${escapeHtml(compositionValidUpto)} (${compositionValidDays} days).` : ''
+            }</div>`
+            : ''
+        }
 
         <div class="top-grid">
           <div class="cell">
             <div class="lbl">${escapeHtml(profile.name || '-')}</div>
-            <div>${sellerAddress || '-'}</div>
-            <div><span class="lbl">GSTIN/UIN:</span> ${escapeHtml(profile.gstin || '-')}</div>
-            <div><span class="lbl">State Name:</span> ${escapeHtml(profile.state || '-')} <span class="lbl">Code:</span> ${escapeHtml(profile.stateCode || '-')}</div>
-            <div><span class="lbl">Contact:</span> ${escapeHtml(profile.phone || '-')}</div>
-            <div><span class="lbl">E-Mail:</span> ${escapeHtml(profile.email || '-')}</div>
+            <div>${sellerAddress || ''}</div>
+            <div><span class="lbl">GSTIN/UIN:</span> ${escapeHtml(profile.gstin || '')}</div>
+            <div><span class="lbl">State Name:</span> ${escapeHtml(profile.state || '')} <span class="lbl">Code:</span> ${escapeHtml(profile.stateCode || '')}</div>
+            <div><span class="lbl">Contact:</span> ${escapeHtml(profile.phone || '')}</div>
+            <div><span class="lbl">E-Mail:</span> ${escapeHtml(profile.email || '')}</div>
             <div style="margin-top:4px;"><span class="lbl">Buyer (Bill to)</span></div>
-            <div>${escapeHtml(bill.customerName || '-')}</div>
+            <div>${escapeHtml(bill.customerName || '')}</div>
             <div>${buyerAddress || '-'}</div>
-            <div><span class="lbl">GSTIN/UIN:</span> ${escapeHtml(bill.customerGstin || '-')}</div>
-            <div><span class="lbl">State:</span> ${escapeHtml(bill.customerState || '-')}</div>
-            <div><span class="lbl">Contact:</span> ${escapeHtml(bill.customerPhone || '-')}</div>
-            <div><span class="lbl">E-Mail:</span> ${escapeHtml(bill.customerEmail || '-')}</div>
+            <div><span class="lbl">GSTIN/UIN:</span> ${escapeHtml(bill.customerGstin || '')}</div>
+            <div><span class="lbl">State:</span> ${escapeHtml(bill.customerState || '')}</div>
+            <div><span class="lbl">Contact:</span> ${escapeHtml(bill.customerPhone || '')}</div>
+            <div><span class="lbl">E-Mail:</span> ${escapeHtml(bill.customerEmail || '')}</div>
           </div>
           <div class="meta">
             <div class="meta-row">
@@ -589,11 +881,15 @@ function renderInvoiceHtml(data) {
             ${emptyRows}
             <tr class="totals-row">
               <td colspan="3" class="r"><span class="lbl">Total</span></td>
-              <td class="r"><span class="lbl">${totalWeight.toFixed(3)} Kgs</span></td>
+              <td class="r"><span class="lbl">${totalWeight.toFixed(3)} ${escapeHtml(totalUnitLabel)}</span></td>
               <td></td>
               <td></td>
               <td class="r"><span class="lbl">${Number(bill.subtotal).toFixed(2)}</span></td>
             </tr>
+            ${
+              isComposition
+                ? ''
+                : `
             <tr class="totals-row">
               <td colspan="6" class="r"><span class="lbl">CGST</span></td>
               <td class="r">${Number(bill.cgst).toFixed(2)}</td>
@@ -602,6 +898,12 @@ function renderInvoiceHtml(data) {
               <td colspan="6" class="r"><span class="lbl">SGST</span></td>
               <td class="r">${Number(bill.sgst).toFixed(2)}</td>
             </tr>
+            <tr class="totals-row">
+              <td colspan="6" class="r"><span class="lbl">IGST</span></td>
+              <td class="r">${Number(bill.igst).toFixed(2)}</td>
+            </tr>
+            `
+            }
             <tr class="totals-row">
               <td colspan="6" class="r"><span class="lbl">Round Off</span></td>
               <td class="r">${roundOff.toFixed(2)}</td>
@@ -618,7 +920,10 @@ function renderInvoiceHtml(data) {
           <div>INR ${escapeHtml(amountToWords(Number(bill.total)))}</div>
         </div>
 
-        <table class="tax-table">
+        ${
+          isComposition
+            ? ''
+            : `<table class="tax-table">
           <thead>
             <tr>
               <th>Taxable Value</th>
@@ -632,7 +937,7 @@ function renderInvoiceHtml(data) {
               ${
                 isIntra
                   ? `<td class="r">${cgstRate}%</td><td class="r">${Number(bill.cgst).toFixed(2)}</td><td class="r">${sgstRate}%</td><td class="r">${Number(bill.sgst).toFixed(2)}</td>`
-                  : `<td class="r">${igstRate}%</td><td class="r">${Number(bill.igst).toFixed(2)}</td><td></td><td></td>`
+                  : `<td class="r">${isInter ? igstRate : '0.00'}%</td><td class="r">${Number(bill.igst).toFixed(2)}</td><td></td><td></td>`
               }
               <td class="r">${totalTaxAmount.toFixed(2)}</td>
             </tr>
@@ -650,7 +955,8 @@ function renderInvoiceHtml(data) {
 
         <div class="words">
           <div><span class="lbl">Tax Amount (in words):</span> INR ${escapeHtml(amountToWords(totalTaxAmount))}</div>
-        </div>
+        </div>`
+        }
 
         <div class="bottom-grid">
           <div class="bottom-cell">
@@ -685,10 +991,11 @@ function renderInvoiceHtml(data) {
       <style>
         @page { size: A4; margin: 8mm; }
         body { font-family: Arial, sans-serif; font-size: 10px; color: #111; margin: 0; }
-        .sheet { min-height: 277mm; border: 1px solid #111; box-sizing: border-box; page-break-inside: avoid; break-inside: avoid-page; }
+        .sheet { min-height: 270mm; border: 1px solid #111; box-sizing: border-box; position: relative; padding-bottom: 14px; page-break-inside: avoid; break-inside: avoid-page; }
         .sheet.page-break { page-break-after: always; }
         .title { text-align: center; font-size: 20px; font-weight: 700; padding: 6px 0 4px; }
         .subtitle { text-align: center; font-size: 14px; font-weight: 700; border-top: 1px solid #111; border-bottom: 1px solid #111; padding: 3px 0; }
+        .composition-note { border-bottom: 1px solid #111; padding: 4px 6px; font-size: 10px; font-weight: 700; }
         .top-grid { display: grid; grid-template-columns: 1fr 1fr; }
         .cell { border-right: 1px solid #111; border-bottom: 1px solid #111; padding: 6px; min-height: 64px; }
         .cell:last-child { border-right: 0; }
@@ -715,7 +1022,7 @@ function renderInvoiceHtml(data) {
         .bottom-cell:last-child { border-right: 0; }
         .sign-block { margin-top: 34px; text-align: right; }
         .foot { text-align: center; border-top: 1px solid #111; padding: 5px; }
-        .page-no { text-align: right; font-size: 10px; padding: 4px 6px 6px; }
+        .page-no { position: absolute; right: 6px; bottom: 4px; font-size: 10px; text-align: right; }
       </style>
     </head>
     <body>
@@ -726,12 +1033,14 @@ function renderInvoiceHtml(data) {
 }
 
 function createWindow() {
+  const iconPath = getAppIconPath();
   const win = new BrowserWindow({
     width: 1360,
     height: 880,
     minWidth: 1080,
     minHeight: 700,
     title: 'GST Billing Application',
+    icon: iconPath,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -873,15 +1182,17 @@ ipcMain.handle('customer:list', async () => {
 ipcMain.handle('product:add', async (_event, payload) => {
   const productName = String(payload?.productName || '').trim();
   const hsnSac = String(payload?.hsnSac || '').trim();
+  const unit = String(payload?.unit || 'Kgs').trim() || 'Kgs';
   const rate = Number(payload?.rate || 0);
 
   if (!productName || rate < 0) {
     return { success: false, message: 'Valid product name and rate are required.' };
   }
 
-  await run('INSERT INTO products (product_name, hsn_sac, rate) VALUES (?, ?, ?)', [
+  await run('INSERT INTO products (product_name, hsn_sac, unit, rate) VALUES (?, ?, ?, ?)', [
     productName,
     hsnSac,
+    unit,
     rate
   ]);
   return { success: true };
@@ -891,6 +1202,7 @@ ipcMain.handle('product:update', async (_event, payload) => {
   const productId = Number(payload?.productId || 0);
   const productName = String(payload?.productName || '').trim();
   const hsnSac = String(payload?.hsnSac || '').trim();
+  const unit = String(payload?.unit || 'Kgs').trim() || 'Kgs';
   const rate = Number(payload?.rate || 0);
 
   if (!productId || !productName || rate < 0) {
@@ -900,10 +1212,10 @@ ipcMain.handle('product:update', async (_event, payload) => {
   const result = await run(
     `
       UPDATE products
-      SET product_name = ?, hsn_sac = ?, rate = ?
+      SET product_name = ?, hsn_sac = ?, unit = ?, rate = ?
       WHERE id = ?
     `,
-    [productName, hsnSac, rate, productId]
+    [productName, hsnSac, unit, rate, productId]
   );
   if (!result.changes) {
     return { success: false, message: 'Product not found.' };
@@ -918,6 +1230,7 @@ ipcMain.handle('product:list', async () => {
         id,
         product_name AS productName,
         hsn_sac AS hsnSac,
+        unit,
         rate
       FROM products
       ORDER BY id DESC
@@ -927,9 +1240,9 @@ ipcMain.handle('product:list', async () => {
 });
 
 ipcMain.handle('settings:get', async () => {
-  const profileName = await getSetting('profile_name', 'My GST Company');
+  const profileName = await getSetting('profile_name', 'MARGAZHI TEX');
   const profileEmail = await getSetting('profile_email', 'company@example.com');
-  const profileGstin = await getSetting('profile_gstin', '');
+  const profileGstin = await getSetting('profile_gstin', '33DTEPR0721R1ZC');
   const profilePhone = await getSetting('profile_phone', '');
   const profileState = await getSetting('profile_state', '');
   const profileStateCode = await getSetting('profile_state_code', '');
@@ -945,6 +1258,9 @@ ipcMain.handle('settings:get', async () => {
   const profileSignatory = await getSetting('profile_signatory', 'Authorised Signatory');
   const defaultTaxRate = Number(await getSetting('default_tax_rate', '12'));
   const invoicePrefix = String(await getSetting('invoice_prefix', 'GST')).trim() || 'GST';
+  const invoiceStartValue = Number(await getSetting('invoice_start_value', '1'));
+  const compositionValidDays = Number(await getSetting('composition_valid_days', '30'));
+  const backupLastAt = String(await getSetting('backup_last_at', '')).trim();
 
   return {
     success: true,
@@ -963,7 +1279,11 @@ ipcMain.handle('settings:get', async () => {
       profileDeclaration,
       profileSignatory,
       defaultTaxRate: Number.isFinite(defaultTaxRate) ? defaultTaxRate : 12,
-      invoicePrefix
+      invoicePrefix,
+      invoiceStartValue: Number.isInteger(invoiceStartValue) && invoiceStartValue > 0 ? invoiceStartValue : 1,
+      compositionValidDays:
+        Number.isInteger(compositionValidDays) && compositionValidDays > 0 ? compositionValidDays : 30,
+      backupLastAt
     }
   };
 });
@@ -1047,9 +1367,17 @@ ipcMain.handle('settings:update-tax', async (_event, payload) => {
   const defaultTaxRate = Number(payload?.defaultTaxRate || 0);
   const invoicePrefixRaw = String(payload?.invoicePrefix || '').trim();
   const invoicePrefix = invoicePrefixRaw.replace(/[^A-Za-z0-9_-]/g, '').toUpperCase();
+  const invoiceStartValue = Number(payload?.invoiceStartValue || 0);
+  const compositionValidDays = Number(payload?.compositionValidDays || 0);
 
   if (!Number.isFinite(defaultTaxRate) || defaultTaxRate < 0 || defaultTaxRate > 50) {
     return { success: false, message: 'Default tax must be between 0 and 50.' };
+  }
+  if (!Number.isInteger(invoiceStartValue) || invoiceStartValue < 1) {
+    return { success: false, message: 'Invoice start value must be 1 or more.' };
+  }
+  if (!Number.isInteger(compositionValidDays) || compositionValidDays < 1 || compositionValidDays > 3650) {
+    return { success: false, message: 'Composition valid days must be between 1 and 3650.' };
   }
   if (!invoicePrefix) {
     return { success: false, message: 'Invoice prefix is required.' };
@@ -1066,8 +1394,96 @@ ipcMain.handle('settings:update-tax', async (_event, payload) => {
     invoicePrefix,
     'invoice_prefix'
   ]);
+  await run('UPDATE app_settings SET setting_value = ? WHERE setting_key = ?', [
+    String(invoiceStartValue),
+    'invoice_start_value'
+  ]);
+  await run('UPDATE app_settings SET setting_value = ? WHERE setting_key = ?', [
+    String(compositionValidDays),
+    'composition_valid_days'
+  ]);
 
   return { success: true };
+});
+
+ipcMain.handle('settings:create-backup', async () => {
+  try {
+    const { backupsPath, reportsPath } = ensureGstDirectories();
+    const now = new Date();
+    const timestamp = now
+      .toISOString()
+      .replace(/[-:]/g, '')
+      .replace('T', '_')
+      .slice(0, 15);
+    const backupFolder = path.join(backupsPath, `backup_${timestamp}`);
+    fs.mkdirSync(backupFolder, { recursive: true });
+
+    if (dbFilePath && fs.existsSync(dbFilePath)) {
+      fs.copyFileSync(dbFilePath, path.join(backupFolder, path.basename(dbFilePath)));
+    }
+
+    const reportFiles = fs.existsSync(reportsPath)
+      ? fs.readdirSync(reportsPath).filter((fileName) => fileName.toLowerCase().endsWith('.csv'))
+      : [];
+    const backupReportsPath = path.join(backupFolder, 'Reports');
+    fs.mkdirSync(backupReportsPath, { recursive: true });
+    reportFiles.forEach((fileName) => {
+      fs.copyFileSync(path.join(reportsPath, fileName), path.join(backupReportsPath, fileName));
+    });
+
+    const backupZipPath = ensureUniqueFilePath(backupsPath, `backup_${timestamp}`, 'zip');
+    const escapedBackupFolder = backupFolder.replace(/'/g, "''");
+    const escapedBackupZipPath = backupZipPath.replace(/'/g, "''");
+    await runPowerShell(
+      `Compress-Archive -Path '${escapedBackupFolder}\\*' -DestinationPath '${escapedBackupZipPath}' -Force`
+    );
+
+    const backupLastAt = new Date().toISOString();
+    await run('UPDATE app_settings SET setting_value = ? WHERE setting_key = ?', [
+      backupLastAt,
+      'backup_last_at'
+    ]);
+
+    const profileEmail = String(await getSetting('profile_email', '')).trim();
+    let mailSent = false;
+    let mailMessage = '';
+    if (profileEmail) {
+      try {
+        const escapedEmail = profileEmail.replace(/'/g, "''");
+        const escapedAttachment = backupZipPath.replace(/'/g, "''");
+        const appPassword = String(BACKUP_SMTP_APP_PASSWORD || '').replace(/\s+/g, '');
+        const escapedAppPassword = appPassword.replace(/'/g, "''");
+        const subject = `GST Backup ${timestamp}`;
+        const body = `GST Application Backup created at ${backupLastAt}`;
+        const escapedSubject = subject.replace(/'/g, "''");
+        const escapedBody = body.replace(/'/g, "''");
+
+        await runPowerShell(
+          `$securePass = ConvertTo-SecureString '${escapedAppPassword}' -AsPlainText -Force; ` +
+          `$credential = New-Object System.Management.Automation.PSCredential('${escapedEmail}', $securePass); ` +
+          `Send-MailMessage -From '${escapedEmail}' -To '${escapedEmail}' -Subject '${escapedSubject}' -Body '${escapedBody}' ` +
+          `-SmtpServer 'smtp.gmail.com' -Port 587 -UseSsl -Credential $credential -Attachments '${escapedAttachment}'`
+        );
+        mailSent = true;
+        mailMessage = `Backup emailed to ${profileEmail}.`;
+      } catch (mailError) {
+        mailMessage = `Backup created, but email failed: Mail not sented check the internet. Contact to the Admin`;
+      }
+    } else {
+      mailMessage = 'Backup created. Set Business Email in Settings to enable email backup.';
+    }
+
+    return {
+      success: true,
+      backupPath: backupFolder,
+      backupZipPath,
+      backupLastAt,
+      mailSent,
+      mailMessage
+    };
+  } catch (error) {
+    return { success: false, message: `Backup failed: ${error.message}` };
+  }
 });
 
 ipcMain.handle('bill:create', async (_event, payload) => {
@@ -1089,7 +1505,14 @@ ipcMain.handle('bill:create', async (_event, payload) => {
   const destination = String(payload?.destination || '').trim();
   const termsOfDelivery = String(payload?.termsOfDelivery || '').trim();
   const billDate = String(payload?.billDate || '').trim();
-  const taxMode = payload?.taxMode === 'inter' ? 'inter' : 'intra';
+  const taxMode =
+    payload?.taxMode === 'inter'
+      ? 'inter'
+      : payload?.taxMode === 'none'
+        ? 'none'
+        : payload?.taxMode === 'composition'
+          ? 'composition'
+          : 'intra';
   const createdBy = Number(payload?.createdBy || 0);
   const items = Array.isArray(payload?.items) ? payload.items : [];
 
@@ -1102,6 +1525,7 @@ ipcMain.handle('bill:create', async (_event, payload) => {
       const quantity = Number(item.quantity || 0);
       const rate = Number(item.rate || 0);
       const taxRate = Number(item.taxRate || 0);
+      const unit = String(item.unit || 'Kgs').trim() || 'Kgs';
       const taxableValue = Number((quantity * rate).toFixed(2));
       const taxAmount = Number(((taxableValue * taxRate) / 100).toFixed(2));
       const lineTotal = Number((taxableValue + taxAmount).toFixed(2));
@@ -1110,6 +1534,7 @@ ipcMain.handle('bill:create', async (_event, payload) => {
         description: String(item.description || '').trim(),
         hsnSac: String(item.hsnSac || '').trim(),
         quantity,
+        unit,
         rate,
         taxRate,
         taxableValue,
@@ -1207,18 +1632,20 @@ ipcMain.handle('bill:create', async (_event, payload) => {
           bill_id,
           description,
           hsn_sac,
+          unit,
           quantity,
           rate,
           tax_rate,
           taxable_value,
           tax_amount,
           line_total
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `,
         [
           billId,
           item.description,
           item.hsnSac,
+          item.unit,
           item.quantity,
           item.rate,
           item.taxRate,
@@ -1462,13 +1889,8 @@ ipcMain.handle('bill:export-excel', async (_event, payload) => {
   const fromPart = dateFrom ? dateFrom.replace(/-/g, '') : 'ALL';
   const toPart = dateTo ? dateTo.replace(/-/g, '') : 'ALL';
   const baseName = `invoices_${fromPart}_to_${toPart}`;
-  const downloadsPath = app.getPath('downloads');
-  let filePath = path.join(downloadsPath, `${baseName}.csv`);
-  let copyIndex = 1;
-  while (fs.existsSync(filePath)) {
-    filePath = path.join(downloadsPath, `${baseName} (${copyIndex}).csv`);
-    copyIndex += 1;
-  }
+  const { reportsPath } = ensureGstDirectories();
+  const filePath = ensureUniqueFilePath(reportsPath, baseName, 'csv');
 
   const csvWithBom = `\uFEFF${csvRows.join('\n')}`;
   fs.writeFileSync(filePath, csvWithBom, 'utf8');
@@ -1503,13 +1925,8 @@ ipcMain.handle('bill:export-product-sales-excel', async (_event, payload) => {
   const fromPart = dateFrom ? dateFrom.replace(/-/g, '') : 'ALL';
   const toPart = dateTo ? dateTo.replace(/-/g, '') : 'ALL';
   const baseName = `product_sales_${fromPart}_to_${toPart}`;
-  const downloadsPath = app.getPath('downloads');
-  let filePath = path.join(downloadsPath, `${baseName}.csv`);
-  let copyIndex = 1;
-  while (fs.existsSync(filePath)) {
-    filePath = path.join(downloadsPath, `${baseName} (${copyIndex}).csv`);
-    copyIndex += 1;
-  }
+  const { reportsPath } = ensureGstDirectories();
+  const filePath = ensureUniqueFilePath(reportsPath, baseName, 'csv');
 
   const csvWithBom = `\uFEFF${csvRows.join('\n')}`;
   fs.writeFileSync(filePath, csvWithBom, 'utf8');
@@ -1532,17 +1949,12 @@ ipcMain.handle('bill:download-pdf', async (_event, payload) => {
 
   try {
     await tempWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
-    const downloadsPath = app.getPath('downloads');
+    const { invoicesPath } = ensureGstDirectories();
     const safeInvoiceNo = String(data.bill.invoiceNo || 'invoice')
       .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
       .trim();
     const baseName = safeInvoiceNo || 'invoice';
-    let filePath = path.join(downloadsPath, `${baseName}.pdf`);
-    let copyIndex = 1;
-    while (fs.existsSync(filePath)) {
-      filePath = path.join(downloadsPath, `${baseName} (${copyIndex}).pdf`);
-      copyIndex += 1;
-    }
+    const filePath = ensureUniqueFilePath(invoicesPath, baseName, 'pdf');
 
     const pdfBuffer = await tempWindow.webContents.printToPDF({
       printBackground: true,
@@ -1606,6 +2018,7 @@ ipcMain.handle('bill:print-invoice', async (_event, payload) => {
 
 app.whenReady().then(async () => {
   await initializeDatabase();
+  ensureGstDirectories();
   Menu.setApplicationMenu(null);
   createWindow();
 
@@ -1627,3 +2040,6 @@ app.on('before-quit', () => {
     db.close();
   }
 });
+
+
+
