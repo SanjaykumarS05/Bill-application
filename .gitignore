@@ -1,0 +1,9 @@
+node_modules/
+dist/
+build/
+.dev-runtime/
+.vscode/
+*.log
+npm-debug.log*
+.DS_Store
+coverage/

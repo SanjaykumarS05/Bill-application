@@ -1,35 +1,26 @@
 const path = require('path');
-const fs = require('fs');
-const os = require('os');
 const { spawn } = require('child_process');
 
 const env = { ...process.env };
 for (const key of Object.keys(env)) {
-  if (key.toUpperCase() === 'ELECTRON_RUN_AS_NODE') {
+  const upperKey = key.toUpperCase();
+  if (upperKey === 'ELECTRON_RUN_AS_NODE' || upperKey.startsWith('ELECTRON_')) {
     delete env[key];
   }
-  if (key.toUpperCase() === 'CHROME_CRASHPAD_PIPE_NAME') {
+  if (upperKey.startsWith('CHROME_') || upperKey.includes('CRASHPAD')) {
     delete env[key];
   }
-  if (key.toUpperCase() === 'VSCODE_CRASH_REPORTER_PROCESS_TYPE') {
+  if (upperKey.startsWith('VSCODE_CRASH_REPORTER')) {
     delete env[key];
   }
 }
 
 const electronBin = path.join(__dirname, 'node_modules', 'electron', 'dist', 'electron.exe');
-const runtimeRoot = path.join(os.tmpdir(), 'gst-billing-runtime-launch');
-const runtimeUserData = path.join(runtimeRoot, 'user-data');
-const runtimeCache = path.join(runtimeRoot, 'cache');
-fs.mkdirSync(runtimeUserData, { recursive: true });
-fs.mkdirSync(runtimeCache, { recursive: true });
-
 const child = spawn(
   electronBin,
   [
-    '--no-sandbox',
     '--disable-gpu',
-    `--user-data-dir=${runtimeUserData}`,
-    `--disk-cache-dir=${runtimeCache}`,
+    '--disable-crash-reporter',
     '.'
   ],
   {

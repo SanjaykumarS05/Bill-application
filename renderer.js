@@ -93,6 +93,9 @@ const customerSearchInputEl = document.getElementById('customerSearchInput');
 const customerPaginationEl = document.getElementById('customerPagination');
 const customerSubmitBtnEl = document.getElementById('customerSubmitBtn');
 const customerCancelEditBtnEl = document.getElementById('customerCancelEditBtn');
+if (customerSearchInputEl) {
+  customerSearchInputEl.placeholder = 'Search ID, name, GSTIN, state, phone or email';
+}
 
 const productForm = document.getElementById('productForm');
 const prodName = document.getElementById('prodName');
@@ -215,6 +218,7 @@ function ensureBackupSettingsPanel() {
 
 ensureBackupSettingsPanel();
 ensureInvoiceSupplyTypeColumn();
+ensureCustomerIdColumn();
 
 const settingsRadio = document.querySelectorAll('input[name="settingsTab"]');
 const settingsPanels = {
@@ -419,6 +423,35 @@ function ensureInvoiceSupplyTypeColumn() {
   const th = document.createElement('th');
   th.textContent = 'Supply Type';
   invoiceTableHeadRow.insertBefore(th, dateHeader || null);
+}
+
+function ensureCustomerIdColumn() {
+  const customerTableHeadRow = document.querySelector('#customersPage table thead tr');
+  if (!customerTableHeadRow) {
+    return;
+  }
+  const exists = Array.from(customerTableHeadRow.querySelectorAll('th')).some(
+    (th) => th.textContent.trim().toLowerCase() === 'id'
+  );
+  if (exists) {
+    return;
+  }
+  const firstHeader = customerTableHeadRow.querySelector('th');
+  const th = document.createElement('th');
+  th.textContent = 'ID';
+  customerTableHeadRow.insertBefore(th, firstHeader || null);
+}
+
+function normalizeGstin(value) {
+  return String(value || '').trim().toUpperCase().replace(/\s+/g, '');
+}
+
+function isValidGstin(value) {
+  return /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][A-Z0-9]Z[A-Z0-9]$/.test(value);
+}
+
+function normalizePhone(value) {
+  return String(value || '').replace(/\D/g, '');
 }
 
 function getFilteredBillsForSection(sectionKey, bills = billsCache) {
@@ -843,14 +876,14 @@ function resetProductEditMode() {
 function renderCustomersTable() {
   const filteredCustomers = customers.filter((customer) =>
     matchesQuery(
-      [customer.customerName, customer.gstin, customer.state, customer.phone, customer.email],
+      [String(customer.id || ''), customer.customerName, customer.gstin, customer.state, customer.phone, customer.email],
       searchState.customers
     )
   );
   const { rows } = paginateItems(filteredCustomers, 'customers');
   customersTableBody.innerHTML = '';
   if (rows.length === 0) {
-    customersTableBody.innerHTML = `<tr><td colspan="6" class="muted">${
+    customersTableBody.innerHTML = `<tr><td colspan="7" class="muted">${
       filteredCustomers.length === 0 && customers.length > 0 ? 'No matching customers.' : 'No customers added.'
     }</td></tr>`;
     renderPagination(customerPaginationEl, 'customers', filteredCustomers.length);
@@ -860,6 +893,7 @@ function renderCustomersTable() {
   rows.forEach((customer) => {
     const row = document.createElement('tr');
     row.innerHTML = `
+      <td>${customer.id}</td>
       <td>${customer.customerName}</td>
       <td>${customer.gstin || '-'}</td>
       <td>${customer.state || '-'}</td>
@@ -1557,14 +1591,49 @@ productCancelEditBtnEl?.addEventListener('click', () => {
   setMessage(productMessage, '', '');
 });
 
+custPhone?.addEventListener('input', () => {
+  custPhone.value = normalizePhone(custPhone.value).slice(0, 10);
+});
+custGstin?.addEventListener('input', () => {
+  custGstin.value = normalizeGstin(custGstin.value).slice(0, 15);
+});
+prodHsn?.addEventListener('input', () => {
+  prodHsn.value = String(prodHsn.value || '').replace(/\D/g, '');
+});
+
+if (custGstin) {
+  custGstin.setAttribute('maxlength', '15');
+  custGstin.setAttribute('autocapitalize', 'characters');
+}
+if (custPhone) {
+  custPhone.setAttribute('maxlength', '10');
+  custPhone.setAttribute('inputmode', 'numeric');
+}
+if (prodHsn) {
+  prodHsn.setAttribute('inputmode', 'numeric');
+}
+
 customerForm.addEventListener('submit', async (event) => {
   event.preventDefault();
 
+  const normalizedPhone = normalizePhone(custPhone.value).slice(0, 10);
+  const normalizedGstin = normalizeGstin(custGstin.value).slice(0, 15);
+  if (normalizedPhone && normalizedPhone.length !== 10) {
+    setMessage(customerMessage, 'Phone number must be exactly 10 digits.', 'error');
+    return;
+  }
+  if (normalizedGstin && !isValidGstin(normalizedGstin)) {
+    setMessage(customerMessage, 'Enter a valid GSTIN format', 'error');
+    return;
+  }
+  custPhone.value = normalizedPhone;
+  custGstin.value = normalizedGstin;
+
   const payload = {
     customerName: custName.value.trim(),
-    gstin: custGstin.value.trim(),
+    gstin: normalizedGstin,
     state: custState.value.trim(),
-    phone: custPhone.value.trim(),
+    phone: normalizedPhone,
     email: custEmail.value.trim(),
     address: custAddress.value.trim()
   };
@@ -1586,9 +1655,20 @@ customerForm.addEventListener('submit', async (event) => {
 productForm.addEventListener('submit', async (event) => {
   event.preventDefault();
 
+  const normalizedHsn = String(prodHsn.value || '').replace(/\D/g, '');
+  if (prodHsn.value.trim() && !normalizedHsn) {
+    setMessage(productMessage, 'HSN/SAC must contain only numbers.', 'error');
+    return;
+  }
+  if (prodHsn.value.trim() && normalizedHsn !== prodHsn.value.trim()) {
+    setMessage(productMessage, 'HSN/SAC must contain only numbers.', 'error');
+    return;
+  }
+  prodHsn.value = normalizedHsn;
+
   const payload = {
     productName: prodName.value.trim(),
-    hsnSac: prodHsn.value.trim(),
+    hsnSac: normalizedHsn,
     unit: prodUnit.value.trim() || 'Kgs',
     rate: Number(prodRate.value || 0)
   };

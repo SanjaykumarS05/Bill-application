@@ -15,31 +15,51 @@ if (process.platform === 'win32') {
   app.setAppUserModelId('com.local.billingapp');
 }
 
-// Force Electron runtime data into a writable temp location to avoid
-// profile/IPC permission failures on restricted Windows environments.
-try {
-  const runtimeRoot = path.join(app.getPath('temp'), 'gst-billing-runtime');
-  const runtimeUserData = path.join(runtimeRoot, 'user-data');
-  const runtimeSessionData = path.join(runtimeRoot, 'session-data');
-  const runtimeCrashData = path.join(runtimeRoot, 'crash-dumps');
-  fs.mkdirSync(runtimeUserData, { recursive: true });
-  fs.mkdirSync(runtimeSessionData, { recursive: true });
-  fs.mkdirSync(runtimeCrashData, { recursive: true });
-  app.setPath('userData', runtimeUserData);
-  app.setPath('sessionData', runtimeSessionData);
-  app.setPath('crashDumps', runtimeCrashData);
-} catch (_error) {
-  // Continue with defaults if runtime paths cannot be configured.
+// Use a local project runtime path in development to avoid host profile conflicts.
+if (!app.isPackaged) {
+  try {
+    const runtimeRoot = path.join(__dirname, '.dev-runtime');
+    const runtimeUserData = path.join(runtimeRoot, 'user-data');
+    const runtimeSessionData = path.join(runtimeRoot, 'session-data');
+    const runtimeCrashData = path.join(runtimeRoot, 'crash-dumps');
+    fs.mkdirSync(runtimeUserData, { recursive: true });
+    fs.mkdirSync(runtimeSessionData, { recursive: true });
+    fs.mkdirSync(runtimeCrashData, { recursive: true });
+    app.setPath('userData', runtimeUserData);
+    app.setPath('sessionData', runtimeSessionData);
+    app.setPath('crashDumps', runtimeCrashData);
+    app.commandLine.appendSwitch('disk-cache-dir', path.join(runtimeRoot, 'cache'));
+  } catch (_error) {
+    // Continue with defaults in dev if runtime paths cannot be configured.
+  }
 }
 
-// Avoid Chromium cache permission failures on restricted Windows profiles.
-try {
-  const safeCacheDir = path.join(app.getPath('temp'), 'gst-billing-cache');
-  fs.mkdirSync(safeCacheDir, { recursive: true });
-  app.commandLine.appendSwitch('disk-cache-dir', safeCacheDir);
-  app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
-} catch (_error) {
-  // Continue with defaults if cache path cannot be configured.
+
+// Optional: force runtime data into temp only when explicitly enabled.
+if (String(process.env.GST_FORCE_TEMP_RUNTIME || '') === '1') {
+  try {
+    const runtimeRoot = path.join(app.getPath('temp'), 'gst-billing-runtime');
+    const runtimeUserData = path.join(runtimeRoot, 'user-data');
+    const runtimeSessionData = path.join(runtimeRoot, 'session-data');
+    const runtimeCrashData = path.join(runtimeRoot, 'crash-dumps');
+    fs.mkdirSync(runtimeUserData, { recursive: true });
+    fs.mkdirSync(runtimeSessionData, { recursive: true });
+    fs.mkdirSync(runtimeCrashData, { recursive: true });
+    app.setPath('userData', runtimeUserData);
+    app.setPath('sessionData', runtimeSessionData);
+    app.setPath('crashDumps', runtimeCrashData);
+  } catch (_error) {
+    // Continue with defaults if runtime paths cannot be configured.
+  }
+
+  try {
+    const safeCacheDir = path.join(app.getPath('temp'), 'gst-billing-cache');
+    fs.mkdirSync(safeCacheDir, { recursive: true });
+    app.commandLine.appendSwitch('disk-cache-dir', safeCacheDir);
+    app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
+  } catch (_error) {
+    // Continue with defaults if cache path cannot be configured.
+  }
 }
 
 function hashPassword(password) {
@@ -391,6 +411,12 @@ async function initializeDatabase() {
   );
   await run(
     "UPDATE app_settings SET setting_value = '33DTEPR0721R1ZC' WHERE setting_key = 'profile_gstin' AND (setting_value IS NULL OR TRIM(setting_value) = '')"
+  );
+  await run(
+    "UPDATE app_settings SET setting_value = 'MARGAZHI TEX' WHERE setting_key = 'profile_name'"
+  );
+  await run(
+    "UPDATE app_settings SET setting_value = '33DTEPR0721R1ZC' WHERE setting_key = 'profile_gstin'"
   );
 }
 

@@ -13,12 +13,10 @@
     "electron": "^28.0.0",
     "electron-builder": "^24.13.3"
   },
-  "dependencies": {
-    "sqlite3": "^5.1.7"
-  },
   "build": {
     "appId": "com.local.billingapp",
     "productName": "GST Billing Application",
+    "icon": "build/billing.ico",
     "npmRebuild": false,
     "buildDependenciesFromSource": false,
     "files": [
@@ -55,5 +53,8 @@
       "uninstallerIcon": "build/billing.ico",
       "installerHeaderIcon": "build/billing.ico"
     }
+  },
+  "dependencies": {
+    "sqlite3": "5.1.7"
   }
 }
